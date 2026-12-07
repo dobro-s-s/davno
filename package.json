@@ -1,0 +1,24 @@
+{
+  "name": "davno",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:e2e": "npm run build -- --base=/davno/ && playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "fake-indexeddb": "^6.2.9",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "idb": "^8.0.4"
+  }
+}
