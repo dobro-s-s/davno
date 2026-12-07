@@ -1,6 +1,6 @@
 import { registerSW } from 'virtual:pwa-register'
-import { categories, icons, last, parseBackup, selectTasks, themes, timing, today,
-  type Backup, type Fields, type Icon, type Sort, type Task, type Theme } from './model'
+import { categories, FieldError, icons, last, parseBackup, selectTasks, themes, timing, today,
+  type Backup, type Fields, type Icon, type Sort, type Task, type TaskDetails, type Theme, type UndatedReason } from './model'
 import { createStore } from './store'
 import { library } from './library'
 import './style.css'
@@ -33,10 +33,11 @@ const fullDate = new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'long', 
 const plural = new Intl.PluralRules('ru')
 const days = (n: number) => n + ' ' + ({ one: 'день', few: 'дня', many: 'дней', other: 'дня', zero: 'дней', two: 'дня' }[plural.select(n)])
 const interval = (n: number) => n === 1 ? 'Каждый день' : 'Каждые ' + days(n)
-const statusLabels = { overdue: 'Просрочено', soon: 'Скоро', ok: 'По плану' }
+const statusLabels = { overdue: 'Просрочено', soon: 'Скоро', ok: 'По плану', unscheduled: 'Без срока' }
+const undatedLabels = { unknown: 'Не помню', never: 'Ещё не делал' }
 const themeLabels: Record<Theme, string> = { system: 'Как на устройстве', light: 'Светлая', dark: 'Тёмная' }
 const app = document.querySelector<HTMLDivElement>('#app')!
-let data: Backup = { version: 1, tasks: [], theme: 'system' }
+let data: Backup = { version: 2, tasks: [], theme: 'system' }
 let view: 'tasks' | 'library' | 'settings' = 'tasks'
 let query = ''
 let category = ''
@@ -125,11 +126,13 @@ function stat(icon: keyof typeof paths, tone: string, label: string, key: string
 }
 function dashboard() {
   main.innerHTML = `
+    <div class="dashboard">
     <header class="page-head">
       <div><h1>Мои дела</h1><p>Управляйте привычными делами в своём ритме.</p></div>
       <button class="primary" data-action="add">${svg('plus')} Добавить дело</button>
     </header>
     <section class="hero" aria-label="Давно?">
+      <div class="hero-summary">${svg('clock')} <span>Помнит то, что забываешь ты.</span></div>
       <div class="hero-copy"><h2>Помнит то, что<br>забываешь ты<span>.</span></h2>
       <p>От замены фильтра до полива растений.<br class="wide"> Все периодические дела в одном месте.</p></div>
       <div class="hero-art" aria-hidden="true"><div class="orbit outer"></div><div class="orbit inner"></div>
@@ -145,9 +148,14 @@ function dashboard() {
       <div class="section-heading"><h2 id="list-heading">Список дел</h2><span id="result-count"></span></div>
       <div class="filters">
         <label class="search">${svg('search')}<input id="query" type="search" placeholder="Поиск по названию" aria-label="Поиск по названию"></label>
-        <select id="category" aria-label="Категория фильтра">${option('', 'Все категории')}${categories.map(item => option(item)).join('')}</select>
-        <select id="status" aria-label="Статус">${option('', 'Все статусы')}${Object.entries(statusLabels).map(([key, label]) => option(key, label)).join('')}</select>
-        <select id="sort" aria-label="Сортировка">${option('due', 'По сроку')}${option('name', 'По названию')}${option('elapsed', 'По прошедшим дням')}</select>
+        <details class="filter-disclosure">
+          <summary>Фильтры<span id="filter-count" hidden></span>${svg('down')}</summary>
+          <div class="filter-options">
+            <label><span id="category-label">Категория</span><select id="category" aria-labelledby="category-label">${option('', 'Все категории')}${categories.map(item => option(item)).join('')}</select></label>
+            <label><span id="status-label">Статус</span><select id="status" aria-labelledby="status-label">${option('', 'Все статусы')}${Object.entries(statusLabels).map(([key, label]) => option(key, label)).join('')}</select></label>
+            <label><span id="sort-label">Сортировка</span><select id="sort" aria-labelledby="sort-label">${option('due', 'По сроку')}${option('name', 'По названию')}${option('elapsed', 'По прошедшим дням')}</select></label>
+          </div>
+        </details>
       </div>
       <div class="task-list" id="task-list"></div>
     </section>
@@ -155,7 +163,7 @@ function dashboard() {
       <span class="suggestion-icon">${svg('book')}</span>
       <div><h2>Идеи для ваших дел</h2><p>В библиотеке уже собраны привычные бытовые задачи.</p></div>
       <button class="link-button" data-nav="library">Открыть библиотеку ${svg('arrow')}</button>
-    </section>`
+    </section></div>`
   const search = document.querySelector<HTMLInputElement>('#query')!
   search.value = query
   search.oninput = () => { query = search.value; updateDashboard() }
@@ -173,9 +181,20 @@ function dashboard() {
 
 function updateDashboard() {
   const list = document.querySelector<HTMLDivElement>('#task-list')!
+  const active = document.activeElement
+  const focused = active instanceof HTMLButtonElement && list.contains(active) ? active : undefined
+  const dashboard = main.querySelector('.dashboard')!
+  dashboard.classList.toggle('has-tasks', data.tasks.length > 0)
+  const filterCount = main.querySelector<HTMLElement>('#filter-count')!
+  const activeFilters = Number(Boolean(category)) + Number(Boolean(status)) + Number(sort !== 'due')
+  filterCount.hidden = activeFilters === 0
+  filterCount.textContent = String(activeFilters)
   const rows = selectTasks(data.tasks, query, category, status, sort, date)
   const counts = { '': data.tasks.length, overdue: 0, soon: 0, ok: 0 }
-  for (const task of data.tasks) counts[timing(task, date).status]++
+  for (const task of data.tasks) {
+    const taskStatus = timing(task, date).status
+    if (taskStatus !== 'unscheduled') counts[taskStatus]++
+  }
   for (const [key, count] of Object.entries(counts)) {
     const button = document.querySelector<HTMLButtonElement>(`[data-filter="${key}"]`)!
     button.setAttribute('aria-pressed', String(status === key))
@@ -188,22 +207,34 @@ function updateDashboard() {
       <h3>${filtered ? 'Дела не найдены' : 'Здесь будут ваши дела'}</h3>
       <p>${filtered ? 'Попробуйте изменить поиск или фильтры.' : 'Добавьте первое дело и отслеживайте, когда пора повторить.'}</p>
       <button class="secondary" data-action="${filtered ? 'reset' : 'add'}">${filtered ? 'Сбросить фильтры' : svg('plus') + ' Добавить дело'}</button></div>`
-    return
-  }
-  list.innerHTML = rows.map(({ task, elapsed, status, remaining, due }) => {
+  } else list.innerHTML = rows.map(({ task, elapsed, status, remaining, due }) => {
     const name = escape(task.name)
     const label = remaining === 0 ? 'Сегодня' : statusLabels[status]
+    const completion = last(task)
+    const lastText = completion
+      ? shortDate.format(new Date(completion.date + 'T00:00:00Z'))
+      : undatedLabels[task.undatedReason ?? 'unknown']
+    const ago = elapsed === 0 ? 'Сегодня' : elapsed !== null && elapsed > 0 ? days(elapsed) + ' назад' : ''
     return `<article class="task">
       <span class="task-icon icon-${task.icon}" aria-hidden="true">${glyphs[task.icon][0]}</span>
-      <div class="task-copy"><button class="task-name" data-action="details" data-id="${escape(task.id)}">${name}</button>
+      <div class="task-copy"><button class="task-name" data-action="details" data-focus="name" data-id="${escape(task.id)}">${name}</button>
       <p>${task.category} <span>·</span> ${interval(task.period)}</p></div>
-      <div class="task-timing"><strong>${elapsed <= 0 ? 'Сегодня' : days(elapsed) + ' назад'}</strong>
-      <span>Срок ${shortDate.format(due)}</span></div>
+      <dl class="task-timing">
+        <div><dt>Последний раз</dt><dd><strong>${lastText}</strong>${ago ? `<small>${ago}</small>` : ''}</dd></div>
+        <div><dt>Следующий срок</dt><dd><strong>${due ? shortDate.format(due) : 'После выполнения'}</strong></dd></div>
+      </dl>
       <span class="badge ${status}">${label}</span>
       <div class="task-actions"><button class="icon-button done" data-action="complete" data-id="${escape(task.id)}" aria-label="Отметить выполнение: ${name}" title="Отметить выполнение">${svg('check')}</button>
       <button class="icon-button" data-action="details" data-id="${escape(task.id)}" aria-label="История и настройки: ${name}" title="История и настройки">${svg('more')}</button></div>
     </article>`
   }).join('')
+  if (focused) {
+    const replacement = [...list.querySelectorAll<HTMLButtonElement>('button')].find(button =>
+      button.dataset.id === focused.dataset.id && button.dataset.action === focused.dataset.action &&
+      button.dataset.focus === focused.dataset.focus)
+    const target = replacement ?? main.querySelector<HTMLInputElement>('#query')
+    target?.focus()
+  }
 }
 
 function render() {
@@ -254,36 +285,69 @@ function openDialog(title: string, body: string) {
   else (dialog.querySelector<HTMLElement>('[autofocus]') ?? dialog.querySelector<HTMLElement>('.dialog-head button'))?.focus()
 }
 
-function showForm(task?: Task, template?: Omit<Fields, 'date'>) {
+function showForm(task?: Task, template?: TaskDetails) {
   const fields = task ?? template
-  const selectedDate = task ? last(task).date : today()
-  const min = task?.history[task.history.length - 2]?.date ?? '0001-01-01'
+  const completion = task && last(task)
+  const dateMode = completion ? 'known' : task?.undatedReason ?? 'known'
+  const min = task?.history.at(-2)?.date ?? '0001-01-01'
   openDialog(task ? 'Редактировать дело' : 'Добавить дело', `
-    <form id="task-form">
+    <form id="task-form" novalidate>
       <label>Название<input name="name" required maxlength="100" value="${escape(fields?.name ?? '')}" placeholder="Например, полить растения" autofocus></label>
       <label>Категория<select name="category">${categories.map(item => option(item)).join('')}</select></label>
       <fieldset><legend>Иконка</legend><div class="icon-picker">${icons.map(item => `
         <label title="${glyphs[item][1]}"><input type="radio" name="icon" value="${item}" aria-label="${glyphs[item][1]}" ${item === (fields?.icon ?? 'home') ? 'checked' : ''}><span aria-hidden="true">${glyphs[item][0]}</span></label>`).join('')}</div></fieldset>
-      <div class="form-pair"><label>Дата последнего выполнения<input name="date" type="date" required min="${min}" max="${today()}" value="${selectedDate}"></label>
+      ${completion ? '' : `<label><span id="date-mode-label">Последнее выполнение</span><select name="dateMode" aria-labelledby="date-mode-label">
+        ${option('known', 'Указать дату')}${Object.entries(undatedLabels).map(([key, label]) => option(key, label)).join('')}
+        </select></label>`}
+      <div class="form-pair"><label id="date-field">Дата последнего выполнения<input name="date" type="date" required min="${min}" max="${today()}" value="${completion?.date ?? ''}"></label>
       <label>Период, дней<input name="period" type="number" min="1" max="36500" step="1" required value="${fields?.period ?? 30}"></label></div>
-      <p class="form-error" role="alert" hidden></p>
+      <p class="form-error" id="task-form-error" role="alert" hidden></p>
       <div class="dialog-actions"><button type="button" class="secondary" data-action="close">Отмена</button>
       <button class="primary" type="submit">Сохранить</button></div>
     </form>`)
   const form = document.querySelector<HTMLFormElement>('#task-form')!
   form.querySelector('select')!.value = fields?.category ?? 'Дом'
+  const dateInput = form.querySelector<HTMLInputElement>('[name=date]')!
+  const mode = form.querySelector<HTMLSelectElement>('[name=dateMode]')
+  const feedback = form.querySelector<HTMLElement>('.form-error')!
+  const clearError = () => {
+    const invalid = form.querySelector('[aria-invalid]')
+    invalid?.removeAttribute('aria-describedby')
+    invalid?.removeAttribute('aria-invalid')
+    feedback.hidden = true
+  }
+  form.addEventListener('input', clearError)
+  if (mode) {
+    mode.value = dateMode
+    const updateDateInput = () => {
+      dateInput.disabled = mode.value !== 'known'
+      form.querySelector<HTMLElement>('#date-field')!.hidden = dateInput.disabled
+    }
+    mode.onchange = updateDateInput
+    updateDateInput()
+  }
   form.onsubmit = event => {
     event.preventDefault()
+    clearError()
     const values = new FormData(form)
     void run(async () => {
+      const details = { name: String(values.get('name')), category: values.get('category') as Fields['category'],
+        icon: values.get('icon') as Icon, period: Number(values.get('period')) }
+      const entered: Fields = mode && mode.value !== 'known'
+        ? { ...details, date: null, undatedReason: mode.value as UndatedReason }
+        : { ...details, date: dateInput.value }
       try {
-        await store.save({ name: String(values.get('name')), date: String(values.get('date')),
-          category: values.get('category') as Fields['category'], icon: values.get('icon') as Icon,
-          period: Number(values.get('period')) }, task && { id: task.id, previous: last(task) })
+        await store.save(entered, task && { id: task.id, previous: completion })
       } catch (error) {
-        const feedback = form.querySelector<HTMLElement>('.form-error')!
+        feedback.textContent = error instanceof Error && !(error instanceof DOMException)
+          ? error.message : 'Не удалось сохранить дело.'
         feedback.hidden = false
-        feedback.textContent = error instanceof Error ? error.message : 'Не удалось сохранить дело.'
+        if (error instanceof FieldError) {
+          const input = form.querySelector<HTMLElement>(`[name="${error.field}"]`)
+          input?.setAttribute('aria-invalid', 'true')
+          input?.setAttribute('aria-describedby', feedback.id)
+          input?.focus()
+        }
         return
       }
       dialog.close()
@@ -296,8 +360,9 @@ function showForm(task?: Task, template?: Omit<Fields, 'date'>) {
 
 function showDetails(task: Task) {
   openDialog(task.name, `<p class="detail-meta">${task.category} · ${interval(task.period)}</p>
-    <h3>История выполнений</h3><ol class="history">${[...task.history].reverse().map(event =>
-      `<li><time datetime="${event.date}">${fullDate.format(new Date(event.date + 'T00:00:00Z'))}</time></li>`).join('')}</ol>
+    <h3>История выполнений</h3>${task.history.length ? `<ol class="history">${[...task.history].reverse().map(event =>
+      `<li><time datetime="${event.date}">${fullDate.format(new Date(event.date + 'T00:00:00Z'))}</time></li>`).join('')}</ol>`
+      : '<p class="history-empty">Пока нет отметок о выполнении.</p>'}
     <div class="dialog-actions"><button class="danger" data-action="delete" data-id="${escape(task.id)}">Удалить дело</button>
     <button class="secondary" data-action="edit" data-id="${escape(task.id)}">Редактировать</button></div>`)
 }
@@ -333,7 +398,11 @@ app.addEventListener('click', event => {
     case 'details': if (task) showDetails(task); break
     case 'edit': if (task) showForm(task); break
     case 'close': dialog.close(); break
-    case 'reset': query = ''; category = ''; status = ''; dashboard(); break
+    case 'reset':
+      query = ''; category = ''; status = ''
+      for (const field of main.querySelectorAll<HTMLInputElement | HTMLSelectElement>('#query, #category, #status')) field.value = ''
+      updateDashboard()
+      break
     case 'delete':
       if (task) confirmDialog('Удалить дело?', `«${task.name}» и вся его история будут удалены.`, 'Удалить',
         async () => { await store.remove(task.id); await changed(); notify('Дело удалено') })

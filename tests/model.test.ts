@@ -29,17 +29,33 @@ describe('Календарь', () => {
     expect(names('', '', '', 'name')).toEqual(['Бельё', 'Зубная щётка', 'Фильтр'])
     expect(names('', '', '', 'elapsed')).toEqual(['Бельё', 'Зубная щётка', 'Фильтр'])
   })
+  it('не рассчитывает срок без даты и оставляет такие дела в конце сортировки по времени', () => {
+    const undated: Task = { ...task, id: '2', name: 'Бельё', history: [], undatedReason: 'never' }
+    expect(timing(undated, '2024-03-15')).toEqual({ elapsed: null, remaining: null, due: null, status: 'unscheduled' })
+    for (const sort of ['due', 'elapsed'] as const) {
+      expect(selectTasks([undated, task], '', '', '', sort, '2024-03-15').map(row => row.task.id)).toEqual(['1', '2'])
+    }
+    expect(selectTasks([task, undated], '', '', 'unscheduled', 'name')).toHaveLength(1)
+  })
 })
 
 describe('Резервная копия', () => {
   it('восстанавливает поддерживаемый формат и отклоняет повреждённые данные', () => {
     const backup = { version: 1, theme: 'dark', tasks: [task] }
-    expect(parseBackup(JSON.stringify(backup))).toEqual(backup)
+    expect(parseBackup(JSON.stringify(backup))).toEqual({ ...backup, version: 2 })
     const invalid = [
-      '{', JSON.stringify({ ...backup, version: 2 }), JSON.stringify({ ...backup, tasks: [task, task] }),
+      '{', JSON.stringify({ ...backup, version: 3 }), JSON.stringify({ ...backup, tasks: [task, task] }),
       JSON.stringify({ ...backup, tasks: [{ ...task, period: 0 }] }),
       JSON.stringify({ ...backup, tasks: [{ ...task, history: [...task.history, { id: '2', date: '2024-03-06' }] }] }),
     ]
     for (const file of invalid) expect(() => parseBackup(file)).toThrow()
+  })
+  it('сохраняет причины отсутствия даты в формате 2 и отклоняет пустую историю без причины', () => {
+    const tasks = [{ ...task, history: [], undatedReason: 'unknown' },
+      { ...task, id: '2', history: [], undatedReason: 'never' }]
+    const backup = { version: 2, tasks, theme: 'system' }
+    expect(parseBackup(JSON.stringify(backup))).toEqual(backup)
+    expect(() => parseBackup(JSON.stringify({ ...backup, version: 1 }))).toThrow()
+    expect(() => parseBackup(JSON.stringify({ ...backup, tasks: [{ ...task, history: [] }] }))).toThrow()
   })
 })

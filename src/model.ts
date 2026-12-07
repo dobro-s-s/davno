@@ -1,10 +1,12 @@
 export const categories = ['Дом', 'Техника', 'Здоровье', 'Растения', 'Питомцы', 'Другое'] as const
 export const icons = ['home', 'sparkles', 'laundry', 'filter', 'plant', 'paw', 'heart', 'tool'] as const
 export const themes = ['system', 'light', 'dark'] as const
+export const undatedReasons = ['unknown', 'never'] as const
+export type UndatedReason = typeof undatedReasons[number]
 export type Theme = typeof themes[number]
 export type Category = typeof categories[number]
 export type Icon = typeof icons[number]
-export type Status = 'overdue' | 'soon' | 'ok'
+export type Status = 'overdue' | 'soon' | 'ok' | 'unscheduled'
 export type Sort = 'due' | 'name' | 'elapsed'
 export interface Completion { id: string; date: string }
 export interface Task {
@@ -14,9 +16,11 @@ export interface Task {
   icon: Icon
   period: number
   history: Completion[]
+  undatedReason?: UndatedReason
 }
-export type Fields = Pick<Task, 'name' | 'category' | 'icon' | 'period'> & { date: string }
-export interface Backup { version: 1; tasks: Task[]; theme: Theme }
+export type TaskDetails = Pick<Task, 'name' | 'category' | 'icon' | 'period'>
+export type Fields = TaskDetails & ({ date: string } | { date: null; undatedReason: UndatedReason })
+export interface Backup { version: 2; tasks: Task[]; theme: Theme }
 
 const dayMs = 86_400_000
 export function today(now = new Date()): string {
@@ -29,12 +33,14 @@ export function validDate(date: unknown): date is string {
     date >= '0001-01-01' && Number.isFinite(dateNumber(date)) &&
     new Date(dateNumber(date) * dayMs).toISOString().slice(0, 10) === date
 }
-export const last = (task: Task) => task.history[task.history.length - 1]
+export const last = (task: Task): Completion | undefined => task.history.at(-1)
 export function timing(task: Task, date = today()) {
-  const elapsed = dateNumber(date) - dateNumber(last(task).date)
+  const completion = last(task)
+  if (!completion) return { elapsed: null, remaining: null, status: 'unscheduled' as const, due: null }
+  const elapsed = dateNumber(date) - dateNumber(completion.date)
   const remaining = task.period - elapsed
   const status: Status = remaining < 0 ? 'overdue' : remaining <= 3 ? 'soon' : 'ok'
-  const due = new Date((dateNumber(last(task).date) + task.period) * dayMs)
+  const due = new Date((dateNumber(completion.date) + task.period) * dayMs)
   return { elapsed, remaining, status, due }
 }
 const collator = new Intl.Collator('ru')
@@ -46,7 +52,9 @@ export function selectTasks(tasks: Task[], query: string, category: string, stat
     .sort((a, b) => {
       const name = collator.compare(a.task.name, b.task.name)
       if (sort === 'name') return name
-      return (sort === 'elapsed' ? b.elapsed - a.elapsed : a.remaining - b.remaining) || name
+      return (sort === 'elapsed'
+        ? (b.elapsed ?? -Infinity) - (a.elapsed ?? -Infinity)
+        : (a.remaining ?? Infinity) - (b.remaining ?? Infinity)) || name
     })
 }
 
@@ -60,27 +68,50 @@ function validId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 120
 }
 function validDetails(value: Record<string, unknown>) {
-  return typeof value.name === 'string' && value.name.trim().length > 0 && value.name.length <= 100 &&
+  return validName(value.name) &&
     oneOf(categories, value.category) && oneOf(icons, value.icon) &&
-    typeof value.period === 'number' && Number.isInteger(value.period) && value.period >= 1 && value.period <= 36500
+    validPeriod(value.period)
+}
+function validName(value: unknown) {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= 100
+}
+function validPeriod(value: unknown) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 36500
+}
+export class FieldError extends Error {
+  constructor(readonly field: keyof Fields | 'dateMode', message: string) { super(message) }
 }
 export function validateFields(fields: Fields, minimum?: string, date = today()) {
-  if (!validDetails({ ...fields })) throw new Error('Укажите название и период от 1 до 36 500 дней.')
-  if (!validDate(fields.date) || fields.date > date || (minimum && fields.date < minimum)) {
-    throw new Error('Проверьте дату последнего выполнения.')
+  if (!validName(fields.name)) throw new FieldError('name', 'Введите название длиной от 1 до 100 символов.')
+  if (!oneOf(categories, fields.category)) throw new FieldError('category', 'Выберите категорию.')
+  if (!oneOf(icons, fields.icon)) throw new FieldError('icon', 'Выберите иконку.')
+  if (!validPeriod(fields.period)) throw new FieldError('period', 'Введите целое число от 1 до 36 500.')
+  if (fields.date === null) {
+    if (!oneOf(undatedReasons, fields.undatedReason) || minimum) {
+      throw new FieldError('dateMode', 'Выберите, когда дело выполнялось в последний раз.')
+    }
+    return
   }
+  if (!validDate(fields.date)) throw new FieldError('date', 'Укажите дату последнего выполнения.')
+  if (fields.date > date) throw new FieldError('date', 'Дата последнего выполнения не может быть в будущем.')
+  if (minimum && fields.date < minimum) throw new FieldError('date', 'Дата не может быть раньше предыдущей отметки.')
 }
 export function parseBackup(json: string): Backup {
   const error = () => new Error('Файл не соответствует формату резервной копии «Давно?».')
   let value: unknown
   try { value = JSON.parse(json) } catch { throw error() }
-  if (!record(value) || value.version !== 1 || !oneOf(themes, value.theme) || !Array.isArray(value.tasks)) {
+  if (!record(value) || (value.version !== 1 && value.version !== 2) ||
+      !oneOf(themes, value.theme) || !Array.isArray(value.tasks)) {
     throw error()
   }
+  const version = value.version
   const taskIds = new Set<string>()
   const tasks = value.tasks.map((task: unknown): Task => {
     if (!record(task) || !validId(task.id) || taskIds.has(task.id) || !validDetails(task) ||
-        !Array.isArray(task.history) || !task.history.length) throw error()
+        !Array.isArray(task.history)) throw error()
+    const reason = version === 2 ? task.undatedReason : undefined
+    if ((reason !== undefined && !oneOf(undatedReasons, reason)) ||
+        (!task.history.length && reason === undefined)) throw error()
     taskIds.add(task.id)
     const eventIds = new Set<string>()
     let previous = ''
@@ -92,7 +123,8 @@ export function parseBackup(json: string): Backup {
       return { id: event.id, date: event.date }
     })
     return { id: task.id, name: (task.name as string).trim(), category: task.category as Category,
-      icon: task.icon as Icon, period: task.period as number, history }
+      icon: task.icon as Icon, period: task.period as number, history,
+      ...(reason === undefined ? {} : { undatedReason: reason }) }
   })
-  return { version: 1, tasks, theme: value.theme }
+  return { version: 2, tasks, theme: value.theme }
 }
